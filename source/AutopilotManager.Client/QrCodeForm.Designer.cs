@@ -17,6 +17,24 @@
             {
                 components.Dispose();
             }
+            
+            if (disposing)
+            {
+                // Stop Timer
+                if (_rebootCountdownTimer != null)
+                {
+                    _rebootCountdownTimer.Stop();
+                    _rebootCountdownTimer.Dispose();
+                    _rebootCountdownTimer = null;
+                }
+
+                if (_currentOverlayImage != null && _currentOverlayImage != AutopilotManager.Client.Properties.Resources.Win11Background)
+                {
+                    _currentOverlayImage.Dispose();
+                    _currentOverlayImage = null;
+                }
+            }
+            
             base.Dispose(disposing);
         }
 
