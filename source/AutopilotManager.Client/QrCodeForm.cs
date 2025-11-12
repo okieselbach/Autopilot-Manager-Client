@@ -24,6 +24,12 @@ namespace AutopilotManager.Client
         private bool _quietMode;
         private bool _noWait;
         private bool _skipHardwareHashUpload;
+        private Image _currentOverlayImage; // To track the current overlay image for memory cleanup
+        private System.Windows.Forms.Timer _rebootCountdownTimer;
+        private int _rebootCountdownSeconds = 15;
+        private string _originalRebootButtonText;
+        private bool _autoCountdownEnabled;
+        private bool _rebootEnabled;
 
         public QrCodeForm(Bitmap idQrCodeImage, 
             Bitmap qrCodeNoSelfServiceImage,
@@ -32,7 +38,9 @@ namespace AutopilotManager.Client
             string backendUrl, 
             string preCheckErrorMessage, 
             bool endpointsValidationResult,
-            bool skipHardwareHashUpload)
+            bool skipHardwareHashUpload,
+            bool autoCountdownEnabled = false,
+            bool rebootEnabled = false)
         {
             _idQrCodeImage = idQrCodeImage;
             _qrCodeNoSelfServiceImage = qrCodeNoSelfServiceImage;
@@ -44,10 +52,211 @@ namespace AutopilotManager.Client
             _endpointsValidationResult = endpointsValidationResult;
             _quietMode = false;
             _skipHardwareHashUpload = skipHardwareHashUpload;
+            _autoCountdownEnabled = autoCountdownEnabled;
+            _rebootEnabled = rebootEnabled;
 
             _backendClient.ResultReceived += backendClient_ResultReceived;
 
             InitializeComponent();
+        }
+
+        /// <summary>
+        /// Handles the FormClosing event to stop the countdown
+        /// </summary>
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            StopRebootCountdown();
+            base.OnFormClosing(e);
+        }
+
+        /// <summary>
+        /// Handles keyboard input - ESC stops the reboot countdown
+        /// </summary>
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && _rebootCountdownTimer != null)
+            {
+                StopRebootCountdown();
+                buttonCancel.Text = "&Finish";
+                return true; // Key was handled
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        /// <summary>
+        /// Sets a colored overlay over the background image
+        /// </summary>
+        /// <param name="overlayColor">The color of the overlay</param>
+        /// <param name="opacity">The transparency of the overlay (0.0 - 1.0)</param>
+        private void SetBackgroundColorOverlay(Color overlayColor, float opacity = 0.7f)
+        {
+            // Freigabe des vorherigen Overlay-Bildes
+            if (_currentOverlayImage != null && _currentOverlayImage != AutopilotManager.Client.Properties.Resources.Win11Background)
+            {
+                _currentOverlayImage.Dispose();
+            }
+
+            // Create a new bitmap based on the original background image
+            var originalImage = AutopilotManager.Client.Properties.Resources.Win11Background;
+            var overlayImage = new Bitmap(originalImage.Width, originalImage.Height);
+
+            using (var graphics = Graphics.FromImage(overlayImage))
+            {
+                // Draw the original background image
+                graphics.DrawImage(originalImage, 0, 0, originalImage.Width, originalImage.Height);
+
+                // Create a colored overlay with transparency
+                using (var overlayBrush = new SolidBrush(Color.FromArgb((int)(255 * opacity), overlayColor)))
+                {
+                    graphics.FillRectangle(overlayBrush, 0, 0, originalImage.Width, originalImage.Height);
+                }
+            }
+
+            // Set the new image as background and track it for memory cleanup
+            _currentOverlayImage = overlayImage;
+            this.BackgroundImage = overlayImage;
+            tableLayoutPanel.BackgroundImage = overlayImage;
+        }
+
+        /// <summary>
+        /// Removes the colored overlay and restores the original background image
+        /// </summary>
+        private void ClearBackgroundColorOverlay()
+        {
+            // Freigabe des aktuellen Overlay-Bildes
+            if (_currentOverlayImage != null && _currentOverlayImage != AutopilotManager.Client.Properties.Resources.Win11Background)
+            {
+                _currentOverlayImage.Dispose();
+                _currentOverlayImage = null;
+            }
+
+            var originalImage = AutopilotManager.Client.Properties.Resources.Win11Background;
+            this.BackgroundImage = originalImage;
+            tableLayoutPanel.BackgroundImage = originalImage;
+        }
+
+        /// <summary>
+        /// Starts the automatic countdown for 15 seconds
+        /// </summary>
+        private void StartRebootCountdown()
+        {
+            _rebootCountdownSeconds = 15;
+            _originalRebootButtonText = buttonCancel.Text;
+
+            // Create timer for countdown
+            _rebootCountdownTimer = new System.Windows.Forms.Timer();
+            _rebootCountdownTimer.Interval = 1000; // 1 Sekunde
+            _rebootCountdownTimer.Tick += RebootCountdownTimer_Tick;
+            
+            // Button-Text initial setzen
+            UpdateRebootButtonText();
+            
+            // Timer starten
+            _rebootCountdownTimer.Start();
+        }
+
+        /// <summary>
+        /// Stops the reboot countdown
+        /// </summary>
+        private void StopRebootCountdown()
+        {
+            if (_rebootCountdownTimer != null)
+            {
+                _rebootCountdownTimer.Stop();
+                _rebootCountdownTimer.Dispose();
+                _rebootCountdownTimer = null;
+            }
+
+            // Restore original button text
+            if (!string.IsNullOrEmpty(_originalRebootButtonText))
+            {
+                buttonCancel.Text = _originalRebootButtonText;
+            }
+        }
+
+        /// <summary>
+        /// Aktualisiert den Button-Text mit dem Countdown
+        /// </summary>
+        private void UpdateRebootButtonText()
+        {
+            if (_rebootCountdownSeconds > 0)
+            {
+                if (_rebootEnabled)
+                {
+                    buttonCancel.Text = $"&Reboot in {_rebootCountdownSeconds}s (Click or ESC to cancel)";
+                }
+                else
+                {
+                    buttonCancel.Text = $"&Close in {_rebootCountdownSeconds}s (Click or ESC to cancel)";
+                }
+            }
+            else
+            {
+                if (_rebootEnabled)
+                {
+                    buttonCancel.Text = "&Rebooting...";
+                }
+                else
+                {
+                    buttonCancel.Text = "&Closing...";
+                }
+            }
+        }
+
+        /// <summary>
+        /// Timer event for the countdown
+        /// </summary>
+        private void RebootCountdownTimer_Tick(object sender, EventArgs e)
+        {
+            _rebootCountdownSeconds--;
+            
+            if (_rebootCountdownSeconds <= 0)
+            {
+                // Countdown expired
+                _rebootCountdownTimer.Stop();
+                UpdateRebootButtonText();
+                
+                // Wait briefly so user can see the message
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(500);
+                
+                if (_rebootEnabled)
+                {
+                    // Perform reboot when /reboot parameter is set
+                    ExecuteReboot();
+                }
+                else
+                {
+                    // Only close application (default behavior)
+                    this.Close();
+                }
+            }
+            else
+            {
+                // Countdown aktualisieren
+                UpdateRebootButtonText();
+            }
+        }
+
+        /// <summary>
+        /// Executes the system restart
+        /// </summary>
+        private void ExecuteReboot()
+        {
+            try
+            {
+                Process.Start("shutdown.exe", "-r -t 0");
+            }
+            catch (Exception ex)
+            {
+                // Fallback if shutdown.exe doesn't work
+                MessageBox.Show($"Automatic restart failed: {ex.Message}\nPlease restart manually.", 
+                              "Restart Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                Application.Exit();
+            }
         }
 
         public void DisplayData(bool quietMode, bool noWait)
@@ -101,13 +310,20 @@ namespace AutopilotManager.Client
 
         private void buttonDone_Click(object sender, EventArgs e)
         {
+            // Stop countdown if running
+            StopRebootCountdown();
+
             if (buttonCancel.Text.StartsWith("&Reboot", StringComparison.OrdinalIgnoreCase) ||
-                buttonCancel.Text.StartsWith("Reboot", StringComparison.OrdinalIgnoreCase))
+                buttonCancel.Text.StartsWith("Reboot", StringComparison.OrdinalIgnoreCase) ||
+                buttonCancel.Text.Contains("Reboot"))
             {
-                Process.Start("shutdown.exe", "-r -t 0");
+                ExecuteReboot();
             }
-            Close();
-            Dispose();
+            else
+            {
+                Close();
+                Dispose();
+            }
         }
 
         private async void QrCodeForm_Shown(object sender, EventArgs e)
@@ -148,24 +364,43 @@ namespace AutopilotManager.Client
                         // SUCCESS - change colors
                         success = true;
 
-                        //BackColor = Color.FromArgb(0, 117, 51);
+                        // Set green overlay for success
+                        SetBackgroundColorOverlay(Color.FromArgb(0, 117, 51), 0.6f);
 
                         if (_systemInformation.Action.StartsWith("import", StringComparison.OrdinalIgnoreCase) && !_skipHardwareHashUpload)
                         {
-                            buttonCancel.Text = "&Reboot";
+                            if (_rebootEnabled)
+                            {
+                                buttonCancel.Text = "&Reboot";
+                            }
+                            else
+                            {
+                                buttonCancel.Text = "&Finish";
+                            }
                         }
                         else // Deletion request or Corporate Identifier upload processed
                         {
                             buttonCancel.Text = "&Finish";
                         }
-                        //buttonCancel.BackColor = Color.FromArgb(0, 92, 40);
                         
-                        //labelCancel.ForeColor = Color.White;
+                        buttonCancel.BackColor = Color.FromArgb(0, 92, 40);
+                        
+                        labelCancel.ForeColor = Color.White;
                         labelCancel.Show();
 
                         if (_quietMode)
                         {
                             Application.Exit();
+                        }
+                        else
+                        {
+                            // Automatic countdown only for import operations and when enabled
+                            if (_systemInformation.Action.StartsWith("import", StringComparison.OrdinalIgnoreCase) && 
+                                !_skipHardwareHashUpload && 
+                                _autoCountdownEnabled)
+                            {
+                                StartRebootCountdown();
+                            }
                         }
                     }
 
@@ -194,8 +429,8 @@ namespace AutopilotManager.Client
             {
                 // FAILURE - change colors
 
-                // pre-check went wrong like model/manufacturer or import failed
-                //BackColor = Color.FromArgb(91, 0, 7);
+                // Set red overlay for error
+                SetBackgroundColorOverlay(Color.FromArgb(91, 0, 7), 0.6f);
 
                 if (_systemInformation.Action.StartsWith("import", StringComparison.OrdinalIgnoreCase))
                 {
@@ -205,16 +440,16 @@ namespace AutopilotManager.Client
                 {
                     buttonCancel.Text = "&Finish";
                 }
-                //buttonCancel.BackColor = Color.FromArgb(119, 0, 8);
+                
+                buttonCancel.BackColor = Color.FromArgb(119, 0, 8);
 
-                //buttonRetry.BackColor = Color.FromArgb(119, 0, 8);
+                buttonRetry.BackColor = Color.FromArgb(119, 0, 8);
                 buttonRetry.Show();
 
-                //labelCancel.ForeColor = Color.White;
+                labelCancel.ForeColor = Color.White;
                 labelCancel.Show();
 
-                //labelProvisioningInformation.ForeColor = Color.FromArgb(254, 197, 114);
-                labelProvisioningInformation.ForeColor = Color.FromArgb(255, 69, 0);
+                labelProvisioningInformation.ForeColor = Color.FromArgb(254, 197, 114);
 
                 if (!string.IsNullOrEmpty(_preCheckErrorMessage))
                 {
